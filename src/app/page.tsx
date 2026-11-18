@@ -88,6 +88,7 @@ export default function Page() {
     <input ref={files.input} type="file" hidden aria-label="Velg registreringsfil" onChange={files.selected} />
     <div className="registration-content">
       <h1>Skåring av motoriske oppgaver i NUBU 4-16</h1>
+      <p className="web-version">Nettversjon 1.0</p>
       <form autoComplete="off" onSubmit={event => event.preventDefault()}>
         <fieldset className="registration-form" disabled={busy}>
         <div className="person-fields">

@@ -4,6 +4,8 @@ body { margin: 0; background: #fff; color: #000; font-family: Arial, sans-serif;
 .window-caption { background: #e8f3f8; padding: 9px 12px; }
 .registration-content { padding: 22px 24px 12px 48px; }
 h1 { font-size: 23px; font-weight: 700; margin: 0 0 36px 10px; white-space: nowrap; }
+.registration-content > h1 { margin-bottom: 4px; }
+.web-version { color: #444; margin: 0 0 18px 10px; line-height: 14px; }
 input { font: inherit; color: #000; border: 1px solid #333; border-radius: 0; background: #fff; padding: 1px 3px; min-width: 0; height: 20px; }
 input:focus-visible, button:focus-visible { outline: 2px solid #005ea8; outline-offset: 2px; }
 .person-fields { margin-right: 32px; line-height: 20px; }
@@ -94,6 +96,7 @@ button:disabled { color: #777; }
   .registration-form { --task-right-margin: 0px; }
   .registration-content { padding: 20px 16px; }
   h1 { white-space: normal; margin-left: 0; font-size: 21px; }
+  .web-version { margin-left: 0; }
   .person-fields, .tasks { margin-right: 0; }
   .details-row { flex-wrap: wrap; gap: 8px 12px; }
   .task-columns { gap: 8px; padding: 0; }
