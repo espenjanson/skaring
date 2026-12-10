@@ -259,13 +259,28 @@ test('age transform, percentile rounding and lookup use the established chain', 
   close(engine.ageToMeasure(4, 1.968, 0.254), (Math.log(4) - 1.968) / 0.254, 1e-14)
   const cases = [
     [-100, 0], [-4.2, 0], [-4.174999, 1],
-    [-1.375000001, 1], [-1.375, 2], [-1.374999999, 2],
-    [-0.075000001, 44], [-0.075, 48], [-0.074999999, 48],
+    [-1.375000001, 1], [-1.375, 1], [-1.374999999, 2],
+    [-0.075000001, 44], [-0.075, 44], [-0.074999999, 48],
     [0.024999999, 52], [0.025, 54], [0.025000001, 54],
     [0.224999999, 63], [0.225, 66], [0.225000001, 66],
     [1.175000001, 95], [3, 100], [100, 100],
   ]
   for (const [measure, expected] of cases) assert.equal(engine.modellpersentilFraEstimat(measure), expected, String(measure))
+})
+
+test('model percentile rounds near zero and preserves points on the 0.05 grid', () => {
+  const engine = new Skaring()
+  for (let step = -86; step <= 62; step++) {
+    const point = step / 20
+    const expected = engine.gModelPercentiles.find(([limit]) => limit >= point)?.[1] ?? 100
+    assert.equal(engine.modellpersentilFraEstimat(point), expected, String(point))
+  }
+  for (const [difference, expected] of [
+    [-1, 9], [1, 92],
+    [-0.025, 48], [-0.024999999, 52], [-0.001, 52], [-0, 52], [0, 52], [0.001, 52],
+  ]) {
+    assert.equal(engine.modellpersentilFraEstimat(difference), expected, String(difference))
+  }
 })
 
 test('each actual percentile threshold belongs to the lower category at equality', () => {

@@ -11,7 +11,10 @@ import { DOWNLOAD_NOTICE, workflowMessage, updateFileMessage } from "../file/fil
 import type { FileMessage } from "../file/fileMessages";
 
 /** React publishes workflow snapshots; it never maintains a second reference or dirty flag. */
-export function useRegistrationFiles(onAccepted: (kind: "opened" | "saved" | "new" | "cleared") => void) {
+export function useRegistrationFiles(
+  onAccepted: (kind: "opened" | "saved" | "new" | "cleared") => void,
+  onLeave: (destination: string) => void,
+) {
   const workflow = useRef<FileWorkflow | null>(null);
   const actions = useRef<BrowserFileActions | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -64,6 +67,7 @@ export function useRegistrationFiles(onAccepted: (kind: "opened" | "saved" | "ne
     if (outcome.kind === "new") setMessage(null);
     if (outcome.kind === "cleared") setMessage(previous => updateFileMessage(previous, { kind: "edit" }));
     if (outcome.kind === "opened" || outcome.kind === "saved" || outcome.kind === "new" || outcome.kind === "cleared") onAccepted(outcome.kind);
+    if (outcome.kind === "leave") onLeave(outcome.destination);
   }
 
   function edit(update: (data: Registration) => Registration) {
@@ -108,6 +112,11 @@ export function useRegistrationFiles(onAccepted: (kind: "opened" | "saved" | "ne
   function newRegistration() {
     const current = workflow.current;
     if (current) publish(current, current.requestNew());
+  }
+
+  function leave(destination: string) {
+    const current = workflow.current;
+    if (current) publish(current, current.requestLeave(destination));
   }
 
   function clearForm() {
@@ -159,6 +168,15 @@ export function useRegistrationFiles(onAccepted: (kind: "opened" | "saved" | "ne
     // Try continuation in this same user gesture. Velg fil remains available if
     // the browser consumes activation for the download and silently blocks it.
     if (outcome.kind === "saved" && outcome.continuation === "open") chooseFile();
+    if (outcome.kind === "saved" && outcome.continuation && typeof outcome.continuation === "object") {
+      const { destination } = outcome.continuation;
+      // Let the download click finish and React publish the saved snapshot before leaving.
+      window.setTimeout(() => {
+        if (workflow.current !== current) return;
+        const snapshot = current.getSnapshot();
+        if (snapshot.phase.kind === "idle" && snapshot.status !== "Ulagrede endringer") onLeave(destination);
+      }, 0);
+    }
   }
 
   function validationChosen(token: number, decision: SaveValidationDecision) {
@@ -173,7 +191,7 @@ export function useRegistrationFiles(onAccepted: (kind: "opened" | "saved" | "ne
 
   return {
     state, input, message, edit, open, selected, download, cancel, chooseFile,
-    newRegistration, clearForm, clearChosen, unsavedChosen,
+    newRegistration, leave, clearForm, clearChosen, unsavedChosen,
     nameChosen, validationChosen, formatChosen, dismissMessage: () => setMessage(null),
   };
 }

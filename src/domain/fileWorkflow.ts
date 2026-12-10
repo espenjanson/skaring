@@ -19,7 +19,7 @@ import { defaultFileName, fileNameError } from "../file/fileName";
 
 /** The most recently accepted opened file, never a requested download name or handle. */
 export type FileAssociation = Readonly<{ fileName: string }> | null;
-type NextAction = "open" | "new";
+type NextAction = "open" | "new" | { readonly destination: string };
 
 interface SaveContext {
   readonly revision: number;
@@ -92,6 +92,7 @@ export type ReadOutcome =
 export type WorkflowOutcome =
   | { kind: "ok" | "busy" | "ignored" | "cancelled" | "opened" | "new" | "cleared" }
   | { kind: "saved"; continuation: NextAction | null }
+  | { kind: "leave"; destination: string }
   | { kind: "error"; code: "read-failed" | "invalid-file-name" }
   | { kind: "error"; code: "format" | "serialization"; detail: Nubu100Error }
   | {
@@ -211,6 +212,10 @@ export class FileWorkflow {
 
   requestNew(): WorkflowOutcome {
     return this.requestReplacement("new");
+  }
+
+  requestLeave(destination: string): WorkflowOutcome {
+    return this.requestReplacement(Object.freeze({ destination }));
   }
 
   requestDownload(): WorkflowOutcome {
@@ -373,6 +378,10 @@ export class FileWorkflow {
   }
 
   private advance(next: NextAction, afterSave: boolean): WorkflowOutcome {
+    if (typeof next === "object") {
+      this.phase = IDLE;
+      return { kind: "leave", destination: next.destination };
+    }
     if (next === "open") {
       this.phase = Object.freeze({
         kind: "choose-file",

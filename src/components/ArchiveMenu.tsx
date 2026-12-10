@@ -10,6 +10,7 @@ interface ArchiveMenuProps {
   download: () => void;
   showResult: () => void;
   exportData: () => void;
+  returnToNubu: () => void;
 }
 
 /** Presents the existing registration actions without owning file workflow state. */
@@ -92,6 +93,10 @@ export function ArchiveMenu(props: ArchiveMenuProps) {
       <div role="separator" />
       <div role="group" aria-label="Dataexport">
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => run(props.exportData)}>Eksporter data…</button>
+      </div>
+      <div role="separator" />
+      <div role="group" aria-label="NUBU">
+        <button type="button" role="menuitem" tabIndex={-1} onClick={() => run(props.returnToNubu)}>Tilbake til NUBU</button>
       </div>
     </div>}
   </div>;

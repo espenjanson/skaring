@@ -5,11 +5,12 @@ import { ArchiveMenu } from "../components/ArchiveMenu"
 import { ResultView } from "../components/ResultView"
 import { initialResultSettings } from "../domain/results"
 import { itemLabels, singleLine, isItemCharacter } from "../domain/registration"
-import { FileDialogs } from "../components/FileDialogs"
+import { FileDialogs, Modal } from "../components/FileDialogs"
 import { useRegistrationFiles } from "./useRegistrationFiles"
 import { useDataExport } from "./useDataExport"
 import { DataExportDialogs } from "../components/DataExportDialogs"
 import { registrationCaption } from "../file/fileMessages"
+import { findNubuIntroduction, officialNubuIntroduction } from "../file/nubuDestination"
 import "./registration.css"
 import { DateField, dateAge, editRegistrationDate, finishRegistrationDate, finishManualAge, manualAgeError, parseDate } from "../domain/dateAge"
 
@@ -24,7 +25,41 @@ export default function Page() {
       setResultSettings(current => ({ ...current, areas: initialResultSettings().areas }))
     }
   }, [resetChecked])
-  const files = useRegistrationFiles(onAccepted)
+  const skipNextUnload = useRef(false)
+  const [nubuDestination, setNubuDestination] = useState<"checking" | "offer-official" | null>(null)
+  function navigateToNubu(destination: string) {
+    const link = document.createElement("a")
+    link.href = destination
+    link.target = "_self"
+    link.referrerPolicy = "no-referrer"
+    skipNextUnload.current = true
+    const attempt = new AbortController()
+    const restoreWarning = () => {
+      skipNextUnload.current = false
+      attempt.abort()
+      window.clearTimeout(expiry)
+    }
+    // Restore the warning if the browser never starts the requested navigation.
+    const expiry = window.setTimeout(restoreWarning, 1000)
+    const options = { capture: true, signal: attempt.signal }
+    window.addEventListener("pointerdown", restoreWarning, options)
+    window.addEventListener("keydown", restoreWarning, options)
+    link.addEventListener("click", event => {
+      queueMicrotask(() => {
+        if (event.defaultPrevented) restoreWarning()
+      })
+    }, { once: true })
+    link.hidden = true
+    document.body.append(link)
+    try {
+      link.click()
+    } catch {
+      restoreWarning()
+    } finally {
+      link.remove()
+    }
+  }
+  const files = useRegistrationFiles(onAccepted, navigateToNubu)
   const dataExport = useDataExport()
   const data = files.state?.current
   const setData = files.edit
@@ -34,6 +69,10 @@ export default function Page() {
   useEffect(() => {
     if (!dirty) return
     const warn = (event: BeforeUnloadEvent) => {
+      if (skipNextUnload.current) {
+        skipNextUnload.current = false
+        return
+      }
       event.preventDefault(); event.returnValue = ""
     }
     window.addEventListener("beforeunload", warn)
@@ -46,9 +85,15 @@ export default function Page() {
     returnFocus.current = document.activeElement as HTMLElement | null
     setView("result")
   }
+  async function returnToNubu() {
+    setNubuDestination("checking")
+    const destination = await findNubuIntroduction(new URL(window.location.href))
+    setNubuDestination(destination ? null : "offer-official")
+    if (destination) files.leave(destination)
+  }
   if (!data || !files.state) return <main className="registration-window">Laster skjema …</main>
   const phase = files.state.phase
-  const busy = phase.kind !== "idle" || dataExport.busy
+  const busy = phase.kind !== "idle" || dataExport.busy || nubuDestination !== null
   function change(field: "name" | "note" | "note2" | "age", value: string) {
     setData(current => current && ({ ...current, [field]: singleLine(value) }))
   }
@@ -75,7 +120,7 @@ export default function Page() {
     <div hidden={view !== "registration"}>
     <div className="window-caption">{registrationCaption(files.state)}</div>
     <div className="menu-message-row">
-    <ArchiveMenu busy={busy} newRegistration={files.newRegistration} open={files.open} download={files.download} showResult={showResult} exportData={dataExport.start} />
+    <ArchiveMenu busy={busy} newRegistration={files.newRegistration} open={files.open} download={files.download} showResult={showResult} exportData={dataExport.start} returnToNubu={returnToNubu} />
     <div className="header-messages" role="region" aria-label="Meldinger" tabIndex={files.message || phase.kind === "reading" || phase.kind === "choose-file" ? 0 : undefined}>
     {files.message && <div className={`file-feedback${files.message.kind === "error" ? " file-error" : ""}`} role={files.message.kind === "error" ? "alert" : "status"}><span>{files.message.text}</span><button type="button" onClick={files.dismissMessage}>Lukk melding</button></div>}
     {(phase.kind === "reading" || phase.kind === "choose-file") && <div className="file-feedback" role="status">
@@ -88,7 +133,7 @@ export default function Page() {
     <input ref={files.input} type="file" hidden aria-label="Velg registreringsfil" onChange={files.selected} />
     <div className="registration-content">
       <h1>Skåring av motoriske oppgaver i NUBU 4-16</h1>
-      <p className="web-version">Nettversjon 1.0</p>
+      <p className="web-version">Nettversjon 1.1</p>
       <form autoComplete="off" onSubmit={event => event.preventDefault()}>
         <fieldset className="registration-form" disabled={busy}>
         <div className="person-fields">
@@ -129,6 +174,16 @@ export default function Page() {
     </div>
     {view === "result" && <ResultView back={() => setView("registration")} registration={data} settings={resultSettings} onSettingsChange={setResultSettings} fileName={files.state.association?.fileName} />}
     <FileDialogs phase={phase} cancel={files.cancel} nameChosen={files.nameChosen} validationChosen={files.validationChosen} formatChosen={files.formatChosen} unsavedChosen={files.unsavedChosen} clearChosen={files.clearChosen} />
+    {nubuDestination === "offer-official" && <Modal title="Tilbake til NUBU" cancel={() => setNubuDestination(null)}>
+      <p>Kunne ikke bekrefte at informasjonssiden er tilgjengelig her. Vil du gå til informasjonssiden på dromtest.no?</p>
+      <div className="dialog-actions">
+        <button type="button" onClick={() => {
+          setNubuDestination(null)
+          files.leave(officialNubuIntroduction)
+        }}>Ja</button>
+        <button type="button" onClick={() => setNubuDestination(null)}>Avbryt</button>
+      </div>
+    </Modal>}
     <DataExportDialogs flow={dataExport} />
   </main>
 }

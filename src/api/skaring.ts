@@ -28,6 +28,11 @@ export type ItemArea = "A" | "B" | "C" | "D" | "E";
 const ITEM_AREAS: readonly ItemArea[] = ["A", "B", "C", "D", "E"];
 const MIN_VALID_ITEMS = 3;
 
+function roundHalfAwayFromZero(value: number): number {
+  const rounded = value < 0 ? -Math.round(-value) : Math.round(value);
+  return rounded === 0 ? 0 : rounded;
+}
+
 export class Skaring {
   // SECTION "-- ***************** INITIALIZATION ************************""
 
@@ -2947,7 +2952,7 @@ export class Skaring {
     // The provided OpenScript function modellpersentilFraEstimat rounds the input value theIn to the
     // nearest multiple of 0.05 and then uses a two-dimensional array gModelPercentiles to return a
     // corresponding percentile value.
-    theIn = Math.round(theIn * 20) / 20;
+    theIn = roundHalfAwayFromZero(theIn * 20) / 20;
 
     const antallTabellrader = this.gModelPercentiles.length;
 

@@ -8,14 +8,183 @@ let browser
 before(async () => { browser = await chromium.launch({ headless: true, channel: process.env.NUBU_BROWSER_CHANNEL || 'msedge' }) })
 after(async () => { await browser?.close() })
 
-async function pageFor(t) {
+async function pageFor(t, programUrl = process.env.NUBU_TEST_URL || 'http://127.0.0.1:3000') {
   const context = await browser.newContext({ viewport: { width: 1000, height: 850 }, acceptDownloads: true })
   t.after(() => context.close())
   const page = await context.newPage()
-  await page.goto(process.env.NUBU_TEST_URL || 'http://127.0.0.1:3000')
+  await page.goto(programUrl)
   await page.getByRole('button', { name: 'Arkiv', exact: true }).waitFor()
   return page
 }
+
+const officialIntroduction = 'https://dromtest.no/nubu/'
+async function introductionRoute(page, { head = 200, get = 200 } = {}) {
+  const program = new URL(page.url())
+  const destination = new URL('../', program.pathname.endsWith('/') || program.pathname.endsWith('/index.html')
+    ? program : new URL(program.pathname + '/', program)).href
+  const requests = []
+  const introIndex = new URL('index.html', destination).href
+  const match = url => url.href === destination || url.href === introIndex
+  const handler = async route => {
+    const request = route.request()
+    const method = request.method()
+    requests.push({ method, referrer: request.headers().referer, body: request.postData() })
+    await route.fulfill({
+      status: method === 'HEAD' ? head : get,
+      contentType: 'text/html',
+      body: method === 'HEAD' ? '' : '<title>NUBU test</title><h1>Informasjon om NUBU</h1>',
+    })
+  }
+  await page.route(match, handler)
+  return { destination, requests, unroute: () => page.unroute(match, handler) }
+}
+
+async function confirmDownload(page, filename) {
+  await page.getByRole('dialog').getByRole('button', { name: 'Last ned', exact: true }).click()
+  await page.getByRole('dialog').getByLabel('Filnavn:').fill(filename)
+  await page.getByRole('dialog').getByRole('button', { name: 'Last ned', exact: true }).click()
+}
+
+test('keyboard opens the relative introduction in the same tab from index.html, without returning a referrer', async t => {
+  const base = process.env.NUBU_TEST_URL || 'http://127.0.0.1:3000/'
+  const page = await pageFor(t, new URL('index.html?fiktiv=1#test', base).href)
+  const { destination, requests } = await introductionRoute(page)
+  assert.equal(await page.locator('.web-version').textContent(), 'Nettversjon 1.1')
+  await page.setViewportSize({ width: 400, height: 900 })
+  await page.getByRole('button', { name: 'Arkiv' }).focus()
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('End')
+  const item = page.getByRole('menuitem', { name: 'Tilbake til NUBU' })
+  assert.equal(await item.evaluate(node => node.matches(':focus-visible')), true)
+  assert.equal(await item.evaluate(node => {
+    const range = document.createRange()
+    range.selectNodeContents(node)
+    return range.getClientRects().length
+  }), 1)
+  await item.hover()
+  assert.equal(await item.evaluate(node => getComputedStyle(node).backgroundColor), 'rgb(232, 243, 248)')
+  await page.keyboard.press('Enter')
+  await page.waitForURL(destination)
+  assert.equal(page.context().pages().length, 1)
+  assert.deepEqual(requests, [
+    { method: 'HEAD', referrer: undefined, body: null },
+    { method: 'GET', referrer: undefined, body: null },
+  ])
+})
+
+test('leaving after Last ned completes the real download and then reaches the local introduction', async t => {
+  const page = await pageFor(t)
+  const { destination } = await introductionRoute(page)
+  await openReference(page)
+  await page.getByLabel('Navn:', { exact: true }).fill('Fiktiv avreise')
+  await command(page, 'Tilbake til NUBU')
+  const downloaded = page.waitForEvent('download')
+  await confirmDownload(page, 'Avreise.~Z4')
+  const download = await downloaded
+  await page.waitForURL(destination)
+  // Edge replaces the tilde in the suggested name, as with an ordinary download.
+  assert.equal(download.suggestedFilename(), 'Avreise._Z4')
+  const bytes = await fs.readFile(await download.path())
+  assert.ok(bytes.includes(Buffer.from('Fiktiv avreise')))
+  assert.ok(bytes.includes(Buffer.from('NUBUMotor_100')))
+})
+
+test('cancel, Escape and close preserve a dirty registration and a normal exit still warns', async t => {
+  const page = await pageFor(t)
+  const { requests } = await introductionRoute(page)
+  await openReference(page)
+  await page.getByLabel('Navn:', { exact: true }).fill('Fiktiv ugjort')
+  const before = await snapshot(page)
+  for (const button of ['Avbryt', null, 'Avbryt og lukk dialogen']) {
+    await command(page, 'Tilbake til NUBU')
+    const dialog = page.getByRole('dialog', { name: 'Det er ulagrede endringer.' })
+    await dialog.waitFor()
+    if (button) await dialog.getByRole('button', { name: button, exact: true }).click()
+    else await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+    assert.deepEqual(await snapshot(page), before)
+  }
+  assert.deepEqual(requests.map(request => request.method), ['HEAD', 'HEAD', 'HEAD'])
+  const warning = page.waitForEvent('dialog').then(async dialog => {
+    assert.equal(dialog.type(), 'beforeunload')
+    await dialog.dismiss()
+  })
+  await page.evaluate(() => { location.reload() })
+  await warning
+  assert.deepEqual(await snapshot(page), before)
+})
+
+test('leaving without downloading suppresses the warning only for the attempted navigation', async t => {
+  const page = await pageFor(t)
+  const { destination, unroute } = await introductionRoute(page, { get: 204 })
+  await page.getByLabel('Navn:', { exact: true }).fill('Fiktiv avreise')
+  const before = await snapshot(page)
+  const dialogs = []
+  page.on('dialog', async dialog => { dialogs.push(dialog.type()); await dialog.accept() })
+  await command(page, 'Tilbake til NUBU')
+  const attempted = page.waitForResponse(response => response.url() === destination && response.request().method() === 'GET')
+  await page.getByRole('dialog').getByRole('button', { name: 'Fortsett uten nedlasting' }).click()
+  await attempted
+  assert.deepEqual(dialogs, [])
+  assert.deepEqual(await snapshot(page), before)
+  await page.waitForFunction(() => {
+    const event = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(event)
+    return event.defaultPrevented
+  })
+  await unroute()
+  await introductionRoute(page)
+  await command(page, 'Tilbake til NUBU')
+  await page.getByRole('dialog').getByRole('button', { name: 'Fortsett uten nedlasting' }).click()
+  await page.waitForURL(destination)
+  assert.deepEqual(dialogs, [])
+})
+
+test('a failed download leaves the unsaved registration in place', async t => {
+  const page = await pageFor(t)
+  const { requests } = await introductionRoute(page)
+  await page.getByLabel('Navn:', { exact: true }).fill('Fiktiv avreise')
+  await page.evaluate(() => { URL.createObjectURL = () => { throw Error('Test download failure') } })
+  await command(page, 'Tilbake til NUBU')
+  await confirmDownload(page, 'Avreise.~Z4')
+  await page.getByText('Kunne ikke starte nedlastingen. Registreringen er ikke lagret.').waitFor()
+  assert.equal(await page.getByLabel('Navn:', { exact: true }).inputValue(), 'Fiktiv avreise')
+  await page.getByText('Ulagrede endringer', { exact: true }).waitFor()
+  assert.deepEqual(requests.map(request => request.method), ['HEAD'])
+})
+
+test('missing local introduction offers optional external navigation before any unsaved-changes dialog', async t => {
+  const page = await pageFor(t)
+  const { requests } = await introductionRoute(page, { head: 404 })
+  const external = []
+  await page.route(officialIntroduction, route => {
+    external.push(route.request().headers().referer)
+    return route.fulfill({ contentType: 'text/html', body: '<title>Official NUBU test</title>' })
+  })
+  await openReference(page)
+  const name = page.getByLabel('Navn:', { exact: true })
+  const original = await name.inputValue()
+  await name.fill('Fiktiv avreise')
+  const before = await snapshot(page)
+  await command(page, 'Tilbake til NUBU')
+  const offer = page.getByRole('dialog', { name: 'Tilbake til NUBU' })
+  await offer.getByRole('button', { name: 'Avbryt', exact: true }).click()
+  await offer.waitFor({ state: 'hidden' })
+  assert.deepEqual(await snapshot(page), before)
+  assert.deepEqual(external, [])
+  await name.fill(original)
+  await page.getByText('Endringer lagret', { exact: true }).waitFor()
+  await name.fill('Fiktiv avreise')
+  await command(page, 'Tilbake til NUBU')
+  await offer.getByRole('button', { name: 'Ja', exact: true }).click()
+  const unsaved = page.getByRole('dialog', { name: 'Det er ulagrede endringer.' })
+  await unsaved.waitFor()
+  assert.deepEqual(external, [])
+  await unsaved.getByRole('button', { name: 'Fortsett uten nedlasting', exact: true }).click()
+  await page.waitForURL(officialIntroduction)
+  assert.deepEqual(external, [undefined])
+  assert.deepEqual(requests.map(request => request.method), ['HEAD', 'HEAD'])
+})
 async function command(page, name) {
   await page.getByRole('button', { name: 'Arkiv', exact: true }).click()
   await page.getByRole('menuitem', { name, exact: true }).click()
@@ -46,16 +215,16 @@ async function roundTrip(page, viaMenu = false) {
   await page.getByRole('heading', { name: 'Skåring av motoriske oppgaver i NUBU 4-16', exact: true }).waitFor()
 }
 
-test('Arkiv has ordered command groups, two separators and enabled export; old top buttons are absent', async t => {
+test('Arkiv has ordered command groups, three separators and enabled export; old top buttons are absent', async t => {
   const page = await pageFor(t)
   assert.deepEqual(await page.locator('.archive-bar button').allTextContents(), ['Arkiv'])
   assert.equal(await page.locator('.file-commands').count(), 0)
   await page.getByRole('button', { name: 'Arkiv', exact: true }).click()
-  assert.deepEqual(await page.getByRole('menuitem').allTextContents(), ['Ny', 'Åpne…', 'Last ned…', 'Vis resultat', 'Eksporter data…'])
+  assert.deepEqual(await page.getByRole('menuitem').allTextContents(), ['Ny', 'Åpne…', 'Last ned…', 'Vis resultat', 'Eksporter data…', 'Tilbake til NUBU'])
   const menu = page.getByRole('menu')
-  assert.equal(await menu.getByRole('separator').count(), 2)
+  assert.equal(await menu.getByRole('separator').count(), 3)
   assert.deepEqual(await menu.getByRole('group').evaluateAll(nodes => nodes.map(n => [n.getAttribute('aria-label'), n.textContent])), [
-    ['Registrering', 'NyÅpne…Last ned…'], ['Resultat', 'Vis resultat'], ['Dataexport', 'Eksporter data…'],
+    ['Registrering', 'NyÅpne…Last ned…'], ['Resultat', 'Vis resultat'], ['Dataexport', 'Eksporter data…'], ['NUBU', 'Tilbake til NUBU'],
   ])
   assert.equal(await page.getByRole('menuitem', { name: 'Eksporter data…' }).isDisabled(), false)
   await page.getByRole('heading').click()
@@ -71,7 +240,7 @@ test('mouse and keyboard open, traverse, activate and close the menu with usable
   await page.keyboard.press('ArrowDown')
   assert.equal(await page.getByRole('menuitem', { name: 'Åpne…' }).evaluate(n => n === document.activeElement), true)
   await page.keyboard.press('End')
-  assert.equal(await page.getByRole('menuitem', { name: 'Eksporter data…' }).evaluate(n => n === document.activeElement), true)
+  assert.equal(await page.getByRole('menuitem', { name: 'Tilbake til NUBU' }).evaluate(n => n === document.activeElement), true)
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('ArrowUp')
   await page.keyboard.press('Escape')
@@ -83,6 +252,7 @@ test('mouse and keyboard open, traverse, activate and close the menu with usable
   await trigger.focus()
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('End')
+  await page.keyboard.press('ArrowUp')
   await page.keyboard.press('ArrowUp')
   await page.keyboard.press('Enter')
   await page.getByRole('button', { name: 'Tilbake', exact: true }).click()
@@ -223,6 +393,7 @@ test('Arkiv and Tilbake share typography, frameless hover and visible keyboard f
   await focused(trigger)
   await page.keyboard.press('Enter')
   await page.keyboard.press('End')
+  await page.keyboard.press('ArrowUp')
   await page.keyboard.press('ArrowUp')
   await page.keyboard.press('Enter')
   const back = page.getByRole('button', { name: 'Tilbake', exact: true })
